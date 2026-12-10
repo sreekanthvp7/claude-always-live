@@ -108,6 +108,7 @@ user, and two people editing the same file at once can overwrite each other.
 |---|---|
 | `claude-live list` | Show sessions and whether they're running |
 | `claude-live sync` | Pick up new sessions used recently |
+| `claude-live new "<name>" [folder]` | Start a new live session (best for long work: it keeps the same app entry for good) |
 | `claude-live add <id> [name]` | Keep a specific session live |
 | `claude-live remove <name>` | Stop a session for good |
 | `claude-live attach <name>` | Open a session's terminal (`Ctrl-b d` to leave) |
@@ -130,6 +131,7 @@ user, and two people editing the same file at once can overwrite each other.
   "disconnected" and the same conversation comes back as a new entry with
   the same name and full history. Carry on in the new one and delete the old
   one. From then on it keeps the same entry through every restart.
+  To avoid even that once, start long work with `claude-live new "<name>"`.
 - **Deleting a session in the app doesn't stop it on the server.** Use
   `claude-live remove <name>`.
 - **RAM:** each live session uses about 300-450 MB. Lower "max sessions" on

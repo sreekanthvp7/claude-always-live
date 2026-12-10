@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.2.5"
+VERSION="1.2.6"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -124,8 +124,15 @@ cd "${WORKDIR:-$HOME}" 2>/dev/null || cd "$HOME"
     if tmux capture-pane -p 2>/dev/null | grep -q "Yes, I trust this folder"; then
       tmux send-keys Down; sleep 1; tmux send-keys Enter; break; fi
   done ) &
-claude --resume "$SESSION_ID" --remote-control "$RC_NAME" \
-       --permission-mode "${PERMISSION_MODE:-auto}"
+# A session made by `claude-live new` has no saved conversation until its
+# first message: start it under its fixed ID; after that, resume it.
+if ls "$CDIR"/projects/*/"$SESSION_ID".jsonl >/dev/null 2>&1; then
+  claude --resume "$SESSION_ID" --remote-control "$RC_NAME" \
+         --permission-mode "${PERMISSION_MODE:-auto}"
+else
+  claude --session-id "$SESSION_ID" --remote-control "$RC_NAME" \
+         --permission-mode "${PERMISSION_MODE:-auto}"
+fi
 exec bash   # keep the window open if Claude exits
 EOF
 
@@ -179,6 +186,8 @@ cat > "$DIR/claude-live.new" <<'EOF'
 #   claude-live list              show sessions (all accounts) and their state
 #   claude-live sync              add sessions used in the last MAX_AGE_DAYS
 #   claude-live start [slug]      start all (or one) that are not running
+#   claude-live new <name> [folder]  start a new live session (same app
+#                                 entry for good; folder defaults to here)
 #   claude-live add <id> [name]   keep a session live (also un-removes it)
 #   claude-live remove <slug|id|name>   stop it and never reopen it
 #   claude-live attach <slug>     open its terminal (Ctrl+B then D to leave)
@@ -215,7 +224,7 @@ label()     { [ -n "$ACCT" ] && echo "account $ACCT" || echo "$(id -un)'s own lo
 # Running = any live Claude process has it open (terminal, desktop app, phone).
 # Claude records these in <config dir>/sessions/<pid>.json
 running()   { local f p
-  pgrep -u "$(id -u)" -f -- "--resume $1" >/dev/null && return 0
+  pgrep -u "$(id -u)" -f -- "--(resume|session-id) $1" >/dev/null && return 0
   for f in "$CDIR"/sessions/*.json; do
     [ -f "$f" ] && grep -q "\"sessionId\":\"$1\"" "$f" || continue
     p=$(basename "$f" .json); kill -0 "$p" 2>/dev/null && return 0
@@ -329,6 +338,13 @@ case "${1:-list}" in
   stop-all) if [ -z "$ACCT" ]; then for a in $(accounts); do "$0" --account "$a" stop-all; done; fi
          $T kill-server 2>/dev/null; true ;;
   attach) exec $T attach -t "$2" ;;
+  new)   [ -n "${2:-}" ] || { echo "usage: claude-live new <name> [folder]"; exit 1; }
+         wd=$(cd "${3:-$PWD}" 2>/dev/null && pwd) || { echo "No such folder: $3"; exit 1; }
+         id=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr 'A-F' 'a-f')
+         [[ $id =~ ^[0-9a-f-]{36}$ ]] || { echo "Could not make a session ID"; exit 1; }
+         write_env "$id" "$2" "$wd" 0
+         start_one "$CONF/$(short "$id" 8).env"
+         echo "  Open it in the Claude app, or here: claude-live attach $(short "$id" 8)" ;;
   add)   [ -n "${2:-}" ] || { echo "usage: claude-live add <session-id> [name]"; exit 1; }
          grep -vx "$2" "$REMOVED" > "$REMOVED.tmp" || true; mv "$REMOVED.tmp" "$REMOVED"
          f=$(ls "$CDIR"/projects/*/"$2".jsonl 2>/dev/null | head -1)
@@ -341,7 +357,7 @@ case "${1:-list}" in
            ( source "$e"; s=$(basename "$e" .env)
              if [ "$s" = "$2" ] || [ "$SESSION_ID" = "$2" ] || [ "$RC_NAME" = "$2" ]; then
                echo "$SESSION_ID" >> "$REMOVED"; $T kill-session -t "$s" 2>/dev/null
-               pkill -u "$(id -u)" -f -- "--resume $SESSION_ID" 2>/dev/null
+               pkill -u "$(id -u)" -f -- "--(resume|session-id) $SESSION_ID" 2>/dev/null
                rm -f "$e"; echo "  - removed $s ($RC_NAME)"; fi )
          done ;;
   account)

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.6 — 2026-12-10
+- New: `claude-live new "<name>" [folder]` starts a new live session on the
+  server. You can use it from the app right away, and it keeps the same app
+  entry through every restart (sessions started from the app move to a new
+  entry once, at their first restart).
+
 ## v1.2.5 — 2026-12-10
 - **Real names for sessions started from the Claude app.** They used to be
   kept as `<host> <id>`. Now they use the session's title, or the start of
