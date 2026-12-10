@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.2.4"
+VERSION="1.2.5"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -234,16 +234,40 @@ device_ready() { $DEV capture-pane -p -t device 2>/dev/null | grep -q 'Ready'; }
 device_start() { $DEV has-session -t device 2>/dev/null && return 0
   $DEV new-session -d -s device env CLAUDE_ACCOUNT="$ACCT" "$HERE/claude-device.sh"; }
 
-write_env() { # id name workdir
-  local id=$1 name workdir=$3 slug; slug=$(short "$1" 8)
+write_env() { # id name workdir [auto]   auto=1: placeholder name, replace
+  local id=$1 name workdir=$3 slug; slug=$(short "$1" 8)   # it once a title shows up
   name=$(clean "$2")
   if grep -qx "RC_NAME=\"$name\"" "$CONF"/*.env 2>/dev/null; then name="$name $(short "$id" 4)"; fi
-  printf 'SESSION_ID=%s\nRC_NAME="%s"\nWORKDIR=%s\n' "$id" "$name" "$workdir" > "$CONF/$slug.env"
+  printf 'SESSION_ID=%s\nRC_NAME="%s"\nWORKDIR=%s\nNAME_AUTO=%s\n' "$id" "$name" "$workdir" "${4:-0}" > "$CONF/$slug.env.new"
+  mv "$CONF/$slug.env.new" "$CONF/$slug.env"
   echo "  + $slug  $name"
+}
+# Session name: its title (set in the app or by Claude), else the start of its
+# first message. Sessions started from the app often get their title later.
+title_of()  { local n; n=$(field "$1" customTitle); [ -z "$n" ] && n=$(field "$1" aiTitle); printf '%s' "$n"; }
+first_msg() { grep -a -m1 '"type":"user"' "$1" | grep -aoE '"(content|text)":"[^"<\\][^"\\]{2,}' \
+                | head -1 | cut -d'"' -f4 | cut -c1-40 | sed 's/[[:space:]]*$//'; }
+log_of()    { ls "$CDIR"/projects/*/"$1".jsonl 2>/dev/null | head -1; }
+rename_auto() { # give placeholder-named sessions their real title
+  local e f t a
+  for e in $(envs); do
+    ( SESSION_ID= RC_NAME= WORKDIR= NAME_AUTO=; source "$e"
+      # older versions wrote "<host> <id>" without NAME_AUTO
+      [ "$NAME_AUTO" = 1 ] || [ "$RC_NAME" = "$HOST $(short "$SESSION_ID" 8)" ] || exit 0
+      f=$(log_of "$SESSION_ID"); [ -n "$f" ] || exit 0
+      t=$(title_of "$f"); a=0
+      [ -z "$t" ] && { t=$(first_msg "$f"); a=1; }
+      [ -n "$t" ] || exit 0
+      case "$RC_NAME" in "$(clean "$t")"|"$(clean "$t") "????) exit 0 ;; esac
+      sed "/^RC_NAME=/d;/^NAME_AUTO=/d" "$e" > "$e.new" && mv "$e.new" "$e"
+      write_env "$SESSION_ID" "$t" "$WORKDIR" "$a" >/dev/null
+      echo "  ~ $(basename "$e" .env)  now named: $(clean "$t")" )
+  done
 }
 
 sync() {
-  local count f id name wd
+  local count f id name wd auto
+  rename_auto
   count=$(envs | wc -l | tr -d ' ')
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -257,10 +281,11 @@ sync() {
       head -c 300 "$f" | grep -q '"type":"session-owner"' || continue
     fi
     grep -q '"type":"user"' "$f" || continue
-    name=$(field "$f" customTitle); [ -z "$name" ] && name=$(field "$f" aiTitle)
+    name=$(title_of "$f"); auto=0
+    [ -z "$name" ] && { name=$(first_msg "$f"); auto=1; }
     [ -z "$name" ] && name="$HOST $(short "$id" 8)"
     wd=$(field "$f" cwd); [ -d "$wd" ] || wd=$HOME
-    write_env "$id" "$name" "$wd"; count=$((count+1))
+    write_env "$id" "$name" "$wd" "$auto"; count=$((count+1))
   done < <(recent)
 }
 
@@ -308,7 +333,8 @@ case "${1:-list}" in
          grep -vx "$2" "$REMOVED" > "$REMOVED.tmp" || true; mv "$REMOVED.tmp" "$REMOVED"
          f=$(ls "$CDIR"/projects/*/"$2".jsonl 2>/dev/null | head -1)
          wd=$HOME; [ -n "$f" ] && { w=$(field "$f" cwd); [ -d "$w" ] && wd=$w; }
-         known "$2" || write_env "$2" "${3:-$HOST $(short "$2" 8)}" "$wd"
+         if [ -n "${3:-}" ]; then known "$2" || write_env "$2" "$3" "$wd" 0
+         else known "$2" || write_env "$2" "$HOST $(short "$2" 8)" "$wd" 1; fi
          start_one "$CONF/$(short "$2" 8).env" ;;
   remove) [ -n "${2:-}" ] || { echo "usage: claude-live remove <slug|id|name>"; exit 1; }
          for e in $(envs); do

@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.5 — 2026-12-10
+- **Real names for sessions started from the Claude app.** They used to be
+  kept as `<host> <id>`. Now they use the session's title, or the start of
+  its first message, and switch to the title as soon as one appears.
+- Sessions already saved under a `<host> <id>` name are renamed the same way
+  on the next sync (every 5 minutes). Running sessions are not restarted.
+
 ## v1.2.4 — 2026-11-20
 - **Sessions started from the Claude app** (through the machine's device) are
   now kept live and come back after restarts, like terminal sessions.

@@ -125,6 +125,11 @@ user, and two people editing the same file at once can overwrite each other.
 - **This runs as root and comes from this repo.** Whoever can push here
   controls what runs on every server that installs it. Keep the GitHub account
   secure, and never commit passwords, keys or tokens (the repo is public).
+- **Sessions started from the app move to a new entry once.** The first time
+  the machine restarts, the app's original entry for that session stays
+  "disconnected" and the same conversation comes back as a new entry with
+  the same name and full history. Carry on in the new one and delete the old
+  one. From then on it keeps the same entry through every restart.
 - **Deleting a session in the app doesn't stop it on the server.** Use
   `claude-live remove <name>`.
 - **RAM:** each live session uses about 300-450 MB. Lower "max sessions" on
