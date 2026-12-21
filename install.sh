@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.2.6"
+VERSION="1.2.7"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -109,6 +109,13 @@ MAX_SESSIONS=8; MAX_AGE_DAYS=30; PERMISSION_MODE=auto
 DEV="tmux -L claude-device$SFX"      # the device's tmux server
 T="tmux -L claude-live$SFX"          # the sessions' tmux server
 signed_in() { claude auth status 2>/dev/null | grep -q '"loggedIn": true'; }
+# When this login was made or last renewed: the newest credentials file
+# (0 when there is none, as on macOS, where the login is in the Keychain).
+login_time() { local f m t=0
+  for f in "$CDIR"/.credentials.json*; do [ -f "$f" ] || continue
+    m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue
+    [ "${m:-0}" -gt "$t" ] 2>/dev/null && t=$m
+  done; echo "$t"; }
 EOF
 
 cat > "$DIR/claude-session.sh.new" <<'EOF'
@@ -144,11 +151,14 @@ source "$(dirname "$0")/claude-account.inc"
 cd "$HOME"
 # Not signed in yet? Wait (checking every 30s) until it is, so no restart is
 # needed after `claude auth login`.
-until signed_in; do
-  if [ -n "$ACCT" ]; then echo "Waiting for sign-in: claude-live account login $ACCT"
-  else echo "Waiting for sign-in: run  claude auth login  as $(id -un)"; fi
-  sleep 30
-done
+wait_login() {
+  until signed_in; do
+    if [ -n "$ACCT" ]; then echo "Waiting for sign-in: claude-live account login $ACCT"
+    else echo "Waiting for sign-in: run  claude auth login  as $(id -un)"; fi
+    sleep 30
+  done
+}
+wait_login
 # Answer the start-up questions only when they are the last line on screen:
 #   "Trust /home/<user>? [y/N]"  and  "Enable Remote Control? (y/n)"
 ( for i in $(seq 1 45); do sleep 2
@@ -158,15 +168,25 @@ done
       *"Yes, I trust this folder"*) tmux send-keys Down; sleep 1; tmux send-keys Enter ;;
     esac
   done ) &
-# Retry if it stops early (a registration left over from before a reboot can
-# block it for a few minutes: "This folder is already served ...").
-for try in $(seq 1 20); do
+# Run it again whenever it stops (a registration left over from before a
+# reboot can block it for a few minutes: "This folder is already served ...";
+# a login that ran out stops it until you sign in again). Every 30s at first,
+# then every 5 minutes, or as soon as the login changes. It never gives up.
+n=0
+while :; do
+  wait_login; t0=$(date +%s)
   claude remote-control --permission-mode "${PERMISSION_MODE:-auto}" \
          --no-create-session-in-dir \
          --remote-control-session-name-prefix "$(hostname -s)-$(id -un)$SFX"
-  echo "remote-control stopped (try $try); retrying in 30s ..."; sleep 30
+  [ $(( $(date +%s) - t0 )) -gt 600 ] && n=0   # it ran for a while: count afresh
+  n=$((n+1))
+  if [ "$n" -le 10 ]; then echo "remote-control stopped; retrying in 30s ..."; sleep 30
+  else
+    echo "remote-control stopped; retrying within 5 minutes, or as soon as you sign in again ..."
+    lt=$(login_time)
+    for i in $(seq 1 10); do sleep 30; [ "$(login_time)" = "$lt" ] || break; done
+  fi
 done
-exec bash
 EOF
 
 cat > "$DIR/claude-as.new" <<'EOF'
@@ -183,15 +203,18 @@ EOF
 cat > "$DIR/claude-live.new" <<'EOF'
 #!/bin/bash
 # claude-live — keep this user's Claude Code sessions live with Remote Control.
-#   claude-live list              show sessions (all accounts) and their state
+#   claude-live list              show sessions (all accounts) and their state,
+#                                 and warn when the Claude login has run out
 #   claude-live sync              add sessions used in the last MAX_AGE_DAYS
-#   claude-live start [slug]      start all (or one) that are not running
+#   claude-live start [slug]      start all (or one) that are not running, and
+#                                 reconnect those that lost the app
 #   claude-live new <name> [folder]  start a new live session (same app
 #                                 entry for good; folder defaults to here)
 #   claude-live add <id> [name]   keep a session live (also un-removes it)
 #   claude-live remove <slug|id|name>   stop it and never reopen it
 #   claude-live attach <slug>     open its terminal (Ctrl+B then D to leave)
-#   claude-live refresh           pick up new sessions and start any that stopped
+#   claude-live refresh           pick up new sessions, start any that stopped,
+#                                 and reconnect them after a new sign-in
 #                                 (runs every 5 minutes by itself)
 #
 #  More than one Claude account for this same user (same home, same files):
@@ -242,6 +265,84 @@ recent()    { if find --version >/dev/null 2>&1; then
 device_ready() { $DEV capture-pane -p -t device 2>/dev/null | grep -q 'Ready'; }
 device_start() { $DEV has-session -t device 2>/dev/null && return 0
   $DEV new-session -d -s device env CLAUDE_ACCOUNT="$ACCT" "$HERE/claude-device.sh"; }
+
+# What a tmux session shows ($1 = its name; $2 = tmux server, default the
+# sessions' one), and when it started (epoch seconds, 0 if it isn't there).
+screen()    { local t=${2:-$T}; $t capture-pane -p -J -S -200 -t "=$1:" 2>/dev/null; }
+started()   { local t=${2:-$T} v; v=$($t display-message -p -t "=$1:" '#{session_created}' 2>/dev/null); echo "${v:-0}"; }
+# Claude is running there but lost its link to the app, e.g. when the login ran out:
+#   "Remote Control disconnected - OAuth token unavailable - run /login ..."
+dropped()   { screen "$1" | grep -q 'Remote Control disconnected'; }
+# It says the login ran out, and nobody has signed in since it started.
+ran_out_in() { local lt; screen "$1" "${2:-}" | grep -qE 'reached its time limit|OAuth token unavailable' || return 1
+  lt=$(login_time); [ "$lt" -eq 0 ] || [ "$lt" -le "$(started "$1" "${2:-}")" ]; }
+login_cmd() { if [ -n "$ACCT" ]; then echo "claude-live account login $ACCT"; else echo "claude auth login"; fi; }
+# When the login runs out ("loginExpiresAt" in `claude auth status`, given as
+# $1), in epoch seconds; nothing if it has no end or the value can't be read.
+login_ends() { local v
+  v=$(printf '%s' "$1" | grep -o '"loginExpiresAt": *[^,}]*' | sed 's/^[^:]*: *//; s/[" ]//g')
+  case "$v" in
+    ''|null) ;;
+    *[!0-9]*) date -d "$v" +%s 2>/dev/null \
+                || { v=${v%%.*}; date -j -u -f '%Y-%m-%dT%H:%M:%S' "${v%Z}" +%s 2>/dev/null; } ;;
+    *) [ ${#v} -gt 11 ] && v=$((v / 1000)); echo "$v" ;;
+  esac; }
+when()      { date -d "@$1" '+%a %d %b %Y %H:%M' 2>/dev/null || date -r "$1" '+%a %d %b %Y %H:%M'; }
+# The login has run out: its end date has passed, or a session or the device
+# says so ($1 = output of `claude auth status`, read here if not given).
+login_out() { local a=${1:-} e s
+  [ -n "$a" ] || a=$(claude auth status 2>/dev/null)
+  e=$(login_ends "$a")
+  [ -n "$e" ] && [ "$e" -gt 1000000000 ] && [ "$e" -le "$(date +%s)" ] && return 0
+  for s in $($T list-sessions -F '#{session_name}' 2>/dev/null); do ran_out_in "$s" && return 0; done
+  ran_out_in device "$DEV"; }
+
+# Restart a session that lost its link to the app, so it connects again with
+# the current login. Not while it is working (its conversation was written in
+# the last 3 minutes). $2 = 0: now (`claude-live start`). Otherwise (the
+# 5-minute check) only once someone has signed in since it started and it
+# has run for $2 seconds; on macOS, where the login can't be seen, every 30 min.
+reconnect_one() {
+  local e=$1 wait=$2 slug; slug=$(basename "$e" .env)
+  dropped "$slug" || return 0
+  ( source "$e"; now=$(date +%s); st=$(started "$slug"); lt=$(login_time)
+    if [ "$wait" -gt 0 ]; then
+      if [ "$lt" -gt 0 ]; then [ "$lt" -gt "$st" ] || exit 0
+      else wait=1800; fi
+      [ $((now - st)) -ge "$wait" ] || exit 0
+    fi
+    f=$(log_of "$SESSION_ID")
+    if [ -n "$f" ] && [ -n "$(find "$f" -mmin -3 2>/dev/null)" ]; then
+      [ "$wait" -eq 0 ] && echo "  ! $slug is busy; it reconnects once it has finished"
+      exit 0
+    fi
+    $T kill-session -t "=$slug" 2>/dev/null
+    for i in $(seq 1 15); do running "$SESSION_ID" || break; sleep 1; done
+    echo "  ~ $slug reconnecting ($RC_NAME)" )
+}
+
+# Warnings about the login, shown at the top of `claude-live list`.
+login_note() { local a e nd=0 s
+  a=$(claude auth status 2>/dev/null)
+  if ! printf '%s' "$a" | grep -q '"loggedIn": true'; then
+    echo "!! Not signed in. Sign in with the same account as your Claude app:"
+    echo "     $(login_cmd)"; return
+  fi
+  for s in $(envs); do dropped "$(basename "$s" .env)" && nd=$((nd+1)); done
+  if login_out "$a"; then
+    echo "!! The Claude login has run out, so the sessions can't reach the app."
+    echo "   Sign in again (same account as your Claude app):  $(login_cmd)"
+    echo "   They then reconnect by themselves within 5 minutes (right away: claude-live start)."
+  elif [ "$nd" -gt 0 ]; then
+    echo "!! $nd session(s) running but not connected to the app. Reconnect them:  claude-live start"
+  fi
+  e=$(login_ends "$a")
+  if [ -n "$e" ] && [ "$e" -gt "$(date +%s)" ]; then
+    if [ $(( e - $(date +%s) )) -lt 259200 ]; then
+      echo "!! The login runs out $(when "$e"). Sign in again before then:  $(login_cmd)"
+    else echo "   Login runs out: $(when "$e")"; fi
+  fi
+}
 
 write_env() { # id name workdir [auto]   auto=1: placeholder name, replace
   local id=$1 name workdir=$3 slug; slug=$(short "$1" 8)   # it once a title shows up
@@ -317,16 +418,36 @@ boot_one() { # wait for sign-in and the network, let the device claim its
 
 case "${1:-list}" in
   sync)  sync ;;
-  start) if [ -n "${2:-}" ]; then start_one "$CONF/$2.env"; else for e in $(envs); do start_one "$e"; sleep 3; done; fi ;;
-  refresh) # every 5 min: add sessions started since (terminal, desktop app)
-         # and restart any live session that stopped. Quiet unless it acts.
+  start) # start what isn't running, and reconnect sessions that lost the app
+         if [ -n "${2:-}" ]; then reconnect_one "$CONF/$2.env" 0; start_one "$CONF/$2.env"
+         else
+           for e in $(envs); do reconnect_one "$e" 0; done
+           for e in $(envs); do start_one "$e"; sleep 3; done
+         fi ;;
+  refresh) # every 5 min: add sessions started since (terminal, desktop app),
+         # restart any live session that stopped, and after a new sign-in
+         # reconnect the ones that lost the app. Quiet unless it acts.
          if [ -z "$ACCT" ] && [ -z "${CLAUDE_ACCOUNT+x}" ]; then
            for a in $(accounts); do "$0" --account "$a" refresh; done
          fi
          signed_in || exit 0
-         device_start; device_ready || exit 0
+         device_start
+         # the device stopped at a login that ran out, and someone has signed
+         # in since: start it again
+         if ! device_ready \
+            && screen device "$DEV" | grep -qE 'reached its time limit|OAuth token (unavailable|expired)|re-login required|Please run /login' \
+            && [ "$(login_time)" -gt "$(started device "$DEV")" ]; then
+           echo "  ~ device restarting after the new sign-in"
+           $DEV kill-session -t =device 2>/dev/null; device_start
+           for i in $(seq 1 30); do device_ready && break; sleep 2; done
+         fi
+         device_ready || exit 0
          sync | grep -v '^$' || true
+         for e in $(envs); do reconnect_one "$e" 600; done
          for e in $(envs); do start_one "$e" | grep -v 'already running' || true; done ;;
+  login-ok) # signed in, and the login hasn't run out (used by the installer)
+         a=$(claude auth status 2>/dev/null)
+         printf '%s' "$a" | grep -q '"loggedIn": true' && ! login_out "$a" ;;
   boot)  if [ -z "$ACCT" ]; then        # service: every account, in parallel
            for a in $(accounts); do "$0" --account "$a" boot & done
          fi
@@ -385,10 +506,14 @@ case "${1:-list}" in
         for a in $(accounts); do echo "$a (~/.claude-$a)"; done ;;
     esac ;;
   list|*)
+    # live = running and linked to the app; disconnected = running, but the
+    # app can't reach it (see the note above the table); stopped = not running
     show() { echo "== $(label)"
-      printf '%-10s %-8s %-36s %s\n' SLUG STATE SESSION_ID NAME
-      for e in $(envs); do ( source "$e"; st=stopped; running "$SESSION_ID" && st=live
-        printf '%-10s %-8s %-36s %s\n' "$(basename "$e" .env)" "$st" "$SESSION_ID" "$RC_NAME" ); done; }
+      login_note
+      printf '%-10s %-13s %-36s %s\n' SLUG STATE SESSION_ID NAME
+      for e in $(envs); do ( source "$e"; s=$(basename "$e" .env); st=stopped
+        if running "$SESSION_ID"; then st=live; dropped "$s" && st=disconnected; fi
+        printf '%-10s %-13s %-36s %s\n' "$s" "$st" "$SESSION_ID" "$RC_NAME" ); done; }
     show
     if [ -z "$ACCT" ] && [ -z "${CLAUDE_ACCOUNT+x}" ]; then
       for a in $(accounts); do echo; "$0" --account "$a" list | sed '/^attach:/d;/^$/d'; done
@@ -571,10 +696,11 @@ for U in $USERS; do
     | sudo -u "$U" tee "$H/.config/claude-sessions/live.conf" >/dev/null
   systemctl enable "claude-device@$U" "claude-live@$U" >/dev/null 2>&1
   systemctl enable --now "claude-sync@$U.timer" >/dev/null 2>&1
-  # Not signed in? Offer to sign in right now (needs a keyboard).
-  if ! sudo -iu "$U" "$H/.local/bin/claude" auth status 2>/dev/null | grep -q '"loggedIn": true' \
+  # Not signed in, or the login has run out? Offer to sign in right now
+  # (needs a keyboard).
+  if ! sudo -iu "$U" /usr/local/bin/claude-live login-ok \
      && [ -r /dev/tty ] && : 2>/dev/null </dev/tty; then
-    warn "$U is not signed in to Claude."
+    warn "$U is not signed in to Claude, or the login has run out."
     info "Sign in with the SAME account as your Claude phone app:" \
          "open the link shown, sign in, then paste the code back here."
     echo
@@ -595,12 +721,14 @@ for U in $USERS; do
     fi
   done
   if sudo -iu "$U" "$H/.local/bin/claude" auth status 2>/dev/null | grep -q '"loggedIn": true'; then
+    LOGIN_OK=1; sudo -iu "$U" /usr/local/bin/claude-live login-ok || LOGIN_OK=0
     sudo -iu "$U" /usr/local/bin/claude-live sync | sed 's/^  /      /'
     if [ "$START_NOW" = "1" ]; then
       systemctl restart "claude-device@$U"
       systemctl restart --no-block "claude-live@$U"
     fi
-    ok "ready: device + live sessions"
+    if [ "$LOGIN_OK" = 1 ]; then ok "ready: device + live sessions"
+    else NEED_LOGIN="$NEED_LOGIN $U"; warn "the Claude login has run out: sessions can't reach the app"; fi
   else
     NEED_LOGIN="$NEED_LOGIN $U"
     warn "not signed in yet"
@@ -611,11 +739,11 @@ banner "Done" \
        "Starts at every boot:  claude-device@<user>, claude-live@<user>" \
        "Every 5 minutes:       claude-sync@<user>.timer (new sessions, restarts)"
 if [ -n "$NEED_LOGIN" ]; then
-  step "Still to do: sign in once for:$NEED_LOGIN"
+  step "Still to do: sign in for:$NEED_LOGIN"
   for U in $NEED_LOGIN; do
     info "sudo -iu $U claude auth login     # open the link, sign in, paste the code"
   done
-  info "The device and sessions then start by themselves within a minute."
+  info "The device and sessions then start, or reconnect, by themselves within 5 minutes."
 fi
 if systemctl is-active --quiet claude-remote 2>/dev/null; then
   step "Old autostart still running"
@@ -719,8 +847,9 @@ if [ "$NO_SLEEP" = "1" ]; then
   sudo pmset -a womp 1 2>/dev/null || true
 fi
 
-if ! claude auth status 2>/dev/null | grep -q '"loggedIn": true' && [ -r /dev/tty ]; then
-  step "Not signed in to Claude"; info "Sign in with the SAME account as your Claude phone app."
+if ! "$BIN/claude-live" login-ok && [ -r /dev/tty ]; then
+  step "Not signed in to Claude, or the login has run out"
+  info "Sign in with the SAME account as your Claude phone app."
   read -r -p "      > Press Enter to sign in now, or type skip: " ans </dev/tty || ans=skip
   [ "$ans" = "skip" ] || claude auth login </dev/tty || true
 fi

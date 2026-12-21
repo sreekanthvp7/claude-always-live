@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.2.7 — 2026-12-21
+- **Login that ran out:** sessions used to keep running but show as
+  disconnected in the app, while `claude-live list` still said "live".
+  Now `claude-live list` warns at the top when the login has run out (or
+  when it runs out within 3 days, if Claude reports the date), and shows
+  such sessions as `disconnected`.
+- **Reconnects by itself after you sign in again:** the 5-minute check
+  restarts disconnected sessions once there is a newer sign-in (it skips a
+  session that is still working). `claude-live start` does it right away.
+- The device no longer gives up after 20 failed starts. It keeps trying, and
+  tries again straight after a new sign-in.
+- Re-running the installer also asks you to sign in when the login has run
+  out, not only when signed out.
+
 ## v1.2.6 — 2026-12-10
 - New: `claude-live new "<name>" [folder]` starts a new live session on the
   server. You can use it from the app right away, and it keeps the same app

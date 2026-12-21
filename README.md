@@ -17,7 +17,8 @@ For each user you choose, it:
 3. Finds that user's sessions used in the last 30 days (up to 8 by default)
    and keeps each one **live with Remote Control on**, in its own tmux session.
 4. **Every 5 minutes** picks up new sessions (started in a terminal or the
-   desktop app) and restarts any live session that stopped.
+   desktop app), restarts any live session that stopped, and after you sign
+   in again reconnects sessions that lost the app.
 5. Sets this up as background services (systemd on Linux, launchd on macOS),
    so after every reboot the device and all sessions reconnect on their own.
 6. Answers Claude's start-up questions ("trust this folder?",
@@ -73,7 +74,8 @@ sudo -iu <user> claude auth login
 # (the script already disabled it for the next boot)
 sudo systemctl stop claude-remote
 
-# Check everything is running (as the user)
+# Check everything is running (as the user). It also warns at the top
+# when the Claude login has run out.
 claude-live list
 ```
 
@@ -106,14 +108,14 @@ user, and two people editing the same file at once can overwrite each other.
 
 | Command | What it does |
 |---|---|
-| `claude-live list` | Show sessions and whether they're running |
+| `claude-live list` | Show sessions: **live**, **disconnected** (running, but the app can't reach it) or **stopped**. Warns when the login has run out |
 | `claude-live sync` | Pick up new sessions used recently |
 | `claude-live new "<name>" [folder]` | Start a new live session (best for long work: it keeps the same app entry for good) |
 | `claude-live add <id> [name]` | Keep a specific session live |
 | `claude-live remove <name>` | Stop a session for good |
 | `claude-live attach <name>` | Open a session's terminal (`Ctrl-b d` to leave) |
-| `claude-live start` | Start any sessions that aren't running |
-| `claude-live refresh` | What the 5-minute check runs: new sessions + restart stopped ones |
+| `claude-live start` | Start any sessions that aren't running, and reconnect disconnected ones now |
+| `claude-live refresh` | What the 5-minute check runs: new sessions, restart stopped ones, reconnect after a new sign-in |
 
 ## ⚠️ Take care
 
@@ -136,8 +138,14 @@ user, and two people editing the same file at once can overwrite each other.
   `claude-live remove <name>`.
 - **RAM:** each live session uses about 300-450 MB. Lower "max sessions" on
   small VMs.
-- **Login expiry:** if a user's Claude login expires, their sessions stop
-  reconnecting until they sign in again (`sudo -iu <user> claude auth login`).
+- **Logins run out.** A Claude login has a time limit. When it runs out, the
+  sessions keep running on the server but show as disconnected in the app,
+  and `claude-live list` says *"The Claude login has run out"*. Sign in again
+  as that user (`sudo -iu <user> claude auth login`, or for an extra account
+  `claude-live account login <name>`). The device and sessions then reconnect
+  by themselves within 5 minutes (right away: `claude-live start`). A
+  long-lived token from `claude setup-token` doesn't help here: Remote
+  Control only works with a normal sign-in.
 - **Each extra account (choice 2) can run anything that Linux user can.**
   Only add people you trust with that user's files.
 - **Only pick real users.** Don't set it up for service accounts (webmin,
