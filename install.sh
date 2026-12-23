@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.3.0"
+VERSION="1.3.1"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -279,7 +279,7 @@ screen()    { local t=${2:-$T}; $t capture-pane -p -J -S -200 -t "=$1:" 2>/dev/n
 started()   { local t=${2:-$T} v; v=$($t display-message -p -t "=$1:" '#{session_created}' 2>/dev/null); echo "${v:-0}"; }
 # Claude is running there but lost its link to the app, e.g. when the login ran out:
 #   "Remote Control disconnected - OAuth token unavailable - run /login ..."
-dropped()   { screen "$1" | grep -q 'Remote Control disconnected'; }
+dropped()   { screen "$1" | grep -qE 'Remote Control (disconnected|stopped|could not verify)|to restore Remote Control|/remote-control to reconnect'; }
 # It says the login ran out, and nobody has signed in since it started.
 ran_out_in() { local lt; screen "$1" "${2:-}" | grep -qE 'reached its time limit|OAuth token unavailable' || return 1
   lt=$(login_time); [ "$lt" -eq 0 ] || [ "$lt" -le "$(started "$1" "${2:-}")" ]; }
@@ -304,14 +304,28 @@ login_out() { local a=${1:-} e s
   for s in $($T list-sessions -F '#{session_name}' 2>/dev/null); do ran_out_in "$s" && return 0; done
   ran_out_in device "$DEV"; }
 
+# Stop the Claude of session $1 (ID $2) and wait until it has exited, so it
+# can be started again at once (a tmux kill alone can leave it closing).
+stop_slug() { local pp kids i
+  pp=$($T display-message -p -t "=$1:" '#{pane_pid}' 2>/dev/null)
+  kids=$([ -n "$pp" ] && pgrep -P "$pp" | tr '\n' ' ')
+  $T kill-session -t "=$1" 2>/dev/null
+  for i in $(seq 1 15); do running "$2" || return 0; sleep 1; done
+  [ -n "$kids" ] && kill $kids 2>/dev/null
+  for i in $(seq 1 10); do running "$2" || return 0; sleep 1; done
+  [ -n "$kids" ] && kill -9 $kids 2>/dev/null; sleep 1; }
+
 # Restart a session that lost its link to the app, so it connects again with
 # the current login. Not while it is working (its conversation was written in
-# the last 3 minutes). $2 = 0: now (`claude-live start`). Otherwise (the
-# 5-minute check) only once someone has signed in since it started and it
-# has run for $2 seconds; on macOS, where the login can't be seen, every 30 min.
+# the last 3 minutes). $2 = 0: now (`claude-live start`); -1: whatever its
+# screen says (just after a new sign-in, when every session started before it
+# runs on the old login). Otherwise (the 5-minute check) only once someone
+# has signed in since it started and it has run for $2 seconds; on macOS,
+# where the login can't be seen, every 30 min.
 reconnect_one() {
   local e=$1 wait=$2 slug; slug=$(basename "$e" .env)
-  dropped "$slug" || return 0
+  $T has-session -t "=$slug" 2>/dev/null || return 0
+  [ "$wait" -lt 0 ] || dropped "$slug" || return 0
   ( source "$e"; now=$(date +%s); st=$(started "$slug"); lt=$(login_time)
     if [ "$wait" -gt 0 ]; then
       if [ "$lt" -gt 0 ]; then [ "$lt" -gt "$st" ] || exit 0
@@ -320,11 +334,10 @@ reconnect_one() {
     fi
     f=$(log_of "$SESSION_ID")
     if [ -n "$f" ] && [ -n "$(find "$f" -mmin -3 2>/dev/null)" ]; then
-      [ "$wait" -eq 0 ] && echo "  ! $slug is busy; it reconnects once it has finished"
+      [ "$wait" -le 0 ] && echo "  ! $slug is busy; it reconnects once it has finished"
       exit 0
     fi
-    $T kill-session -t "=$slug" 2>/dev/null
-    for i in $(seq 1 15); do running "$SESSION_ID" || break; sleep 1; done
+    stop_slug "$slug" "$SESSION_ID"
     echo "  ~ $slug reconnecting ($RC_NAME)" )
 }
 
@@ -458,6 +471,14 @@ case "${1:-list}" in
          for e in $(envs); do reconnect_one "$e" 600; done
          for e in $(envs); do start_one "$e" | grep -v 'already running' || true; done ;;
   device-ok) device_ready ;;   # the device is connected (used by the installer)
+  reconnect-all) # after a new sign-in (used by the installer)
+         for e in $(envs); do reconnect_one "$e" -1; done ;;
+  restart) [ -n "${2:-}" ] || { echo "usage: claude-live restart <slug|id|name|all>"; exit 1; }
+         for e in $(envs); do
+           ( source "$e"; s=$(basename "$e" .env)
+             if [ "$2" = all ] || [ "$s" = "$2" ] || [ "$SESSION_ID" = "$2" ] || [ "$RC_NAME" = "$2" ]; then
+               stop_slug "$s" "$SESSION_ID"; start_one "$e"; fi )
+         done ;;
   login-ok) # signed in, and the login hasn't run out (used by the installer)
          a=$(claude auth status 2>/dev/null)
          printf '%s' "$a" | grep -q '"loggedIn": true' && ! login_out "$a" ;;
@@ -687,7 +708,7 @@ finish_notes() {
 # Re-run on a server that is already set up: fix only what is broken.
 # Settings are kept, and sessions that work are not restarted.
 check_and_fix() {
-  local U H a accts renewed out n
+  local U H a accts renewed fresh out n gone r s
   step "Updating the scripts (running sessions are not touched)"
   write_helpers /usr/local/bin
   write_units
@@ -704,20 +725,20 @@ check_and_fix() {
     systemctl enable "claude-device@$U" "claude-live@$U" >/dev/null 2>&1 || true
     systemctl enable --now "claude-sync@$U.timer" >/dev/null 2>&1 || true
     # 1. the login
-    renewed=0
+    renewed=0; fresh=""   # fresh = the logins signed in just now ("-" = own)
     if live_as "$U" login-ok; then ok "signed in"
     else
       sign_in "$U" "$H" || true
       if ! live_as "$U" login-ok; then
         NEED_LOGIN="$NEED_LOGIN $U"; warn "not signed in: skipped for now"; continue
       fi
-      renewed=1; ok "signed in again"
+      renewed=1; fresh="-"; ok "signed in again"
     fi
     accts=$(sed -n '/^[a-z0-9_-][a-z0-9_-]*$/p' "$H/.config/claude-sessions/accounts" 2>/dev/null || true)
     for a in $accts; do
       live_as "$U" --account "$a" login-ok && continue
       sign_in "$U" "$H" "$a" || true
-      if live_as "$U" --account "$a" login-ok; then renewed=1; ok "extra account '$a' signed in again"
+      if live_as "$U" --account "$a" login-ok; then renewed=1; fresh="$fresh $a"; ok "extra account '$a' signed in again"
       else warn "extra account '$a' not signed in: later run as $U:  claude-live account login $a"; fi
     done
     # 2. the device: restart it only if it isn't connected, or after a new
@@ -725,19 +746,33 @@ check_and_fix() {
     if [ "$renewed" = 1 ] || ! live_as "$U" device-ok; then
       info "Restarting the device ..."
       systemctl restart "claude-device@$U" || warn "could not restart claude-device@$U"
-      for n in $(seq 1 30); do live_as "$U" device-ok && break; sleep 2; done
+      for n in $(seq 1 45); do live_as "$U" device-ok && break; sleep 2; done
       if live_as "$U" device-ok; then ok "device connected"
-      else warn "device not connected yet; the 5-minute check keeps trying"; fi
+      else info "device still connecting: after a restart its old connection" \
+                "can take a few minutes to clear. It keeps trying by itself."; fi
     else ok "device connected"
     fi
-    # 3. the sessions: pick up new ones, reconnect the ones that dropped,
-    #    start the ones that stopped; leave the rest running
+    # 3. the sessions: pick up new ones, reconnect the ones that dropped
+    #    (after a new sign-in: every one started before it, as all of them
+    #    ran on the old login), start the ones that stopped; leave the rest
     for a in "" $accts; do
-      out=$( { if [ -n "$a" ]; then live_as "$U" --account "$a" sync; live_as "$U" --account "$a" start
-               else live_as "$U" sync; live_as "$U" start; fi; } 2>&1 || true)
+      r=0; case " $fresh " in *" ${a:--} "*) r=1 ;; esac
+      out=$( { set -- ${a:+--account "$a"}
+               live_as "$U" "$@" sync
+               [ "$r" = 1 ] && live_as "$U" "$@" reconnect-all
+               live_as "$U" "$@" start; } 2>&1 || true)
       printf '%s\n' "$out" | grep -E '^  [-+~>!]' | sed 's/^  /      /' || true
-      n=$(printf '%s\n' "$out" | grep -c 'already running' || true)
-      ok "${a:+account $a: }$n session(s) were working and left running"
+      # reconnected but its old Claude was still closing: not started yet
+      gone=""
+      for n in $(printf '%s\n' "$out" | sed -n 's/^  ~ \([^ ]*\) reconnecting.*/\1/p'); do
+        printf '%s\n' "$out" | grep -q "^  > $n started" || gone="$gone $n"
+      done
+      [ -z "$gone" ] || warn "still closing, so not started yet:$gone (the 5-minute check starts them)"
+      n=0
+      for s in $(printf '%s\n' "$out" | sed -n 's/^  = \([^ ]*\) already running.*/\1/p'); do
+        case " $gone " in *" $s "*) ;; *) n=$((n+1)) ;; esac
+      done
+      ok "${a:+account $a: }$n session(s) were already running and left as they are"
     done
   done
   banner "Done: checked and fixed" "Settings and working sessions were kept."

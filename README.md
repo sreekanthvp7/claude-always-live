@@ -127,6 +127,7 @@ user, and two people editing the same file at once can overwrite each other.
 | `claude-live remove <name>` | Stop a session for good |
 | `claude-live attach <name>` | Open a session's terminal (`Ctrl-b d` to leave) |
 | `claude-live start` | Start any sessions that aren't running, and reconnect disconnected ones now |
+| `claude-live restart <name>` | Restart one session (or `all`), e.g. one the app shows with a crossed-out screen icon |
 | `claude-live refresh` | What the 5-minute check runs: new sessions, restart stopped ones, reconnect after a new sign-in |
 
 ## ⚠️ Take care
@@ -146,6 +147,11 @@ user, and two people editing the same file at once can overwrite each other.
   the same name and full history. Carry on in the new one and delete the old
   one. From then on it keeps the same entry through every restart.
   To avoid even that once, start long work with `claude-live new "<name>"`.
+- **"Chat on <server>" entries after a reconnect.** If the app no longer has
+  a session's old entry (deleted, or expired), it comes back as a new entry
+  named "Chat on <server>", without its earlier messages shown in the app.
+  The conversation is still on the server and Claude carries on from it.
+  Rename the entry in the app to keep track of it.
 - **Renaming a session is fine** (in the app, or with `/rename` in its
   terminal). It stays live, and after a restart it comes back under the new
   name; `claude-live list` shows the new name within 5 minutes.
