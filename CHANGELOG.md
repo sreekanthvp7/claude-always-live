@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.3.1 — 2026-12-23
+- **Fix: the sign-in code still couldn't be pasted** (Linux, Ubuntu and
+  others where sudo uses its own terminal, `use_pty`). When the script ran
+  under sudo with its input coming from curl, sudo cut it off from the
+  keyboard. Now the script hands sudo the keyboard when it re-runs itself,
+  and reads it the one way that works under sudo.
+- Run as `curl ... | sudo bash` from a terminal, the script now stops at once
+  and shows the command to use (`curl ... | bash`, without sudo), instead of
+  getting stuck at the sign-in.
+
 ## v1.3.0 — 2026-12-23
 - **Re-running on a server that is already set up asks one question**:
   "check and fix" (default) or "set up again". Check and fix updates the

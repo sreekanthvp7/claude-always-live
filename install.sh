@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.3.0"
+VERSION="1.3.1"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -67,17 +67,25 @@ info()   { printf '      %s\n' "$@"; }         # detail lines under a stage
 ok()     { printf '      [ok] %s\n' "$1"; }
 warn()   { printf '      [!]  %s\n' "$1"; }
 
+# Where to read the keyboard from: stdin if it is the terminal, else /dev/tty
+# (piped from curl, not under sudo). Under sudo the keyboard only works through
+# stdin as inherited: opening the terminal again fails with an input/output
+# error, so "curl ... | sudo bash" has no keyboard at all.
+kbd() { if [ -t 0 ]; then echo stdin
+  elif [ -z "${SUDO_USER:-}" ] && [ -r /dev/tty ] && : 2>/dev/null </dev/tty; then echo /dev/tty; fi; }
+kread() { # kread VAR "prompt"  read one line from the keyboard
+  local k; k=$(kbd); [ -n "$k" ] || return 1
+  if [ "$k" = stdin ]; then read -r -p "$2" "$1"; else read -r -p "$2" "$1" <"$k"; fi; }
 QN=0
 ask() { # ask VAR "title" "default" [hint lines...]  (reads the keyboard even when piped)
   local var=$1 q=$2 def=$3 ans="" h tty=""; shift 3
   if [ -n "${!var:-}" ]; then return; fi
-  if [ -t 0 ]; then tty=/dev/stdin
-  elif [ -r /dev/tty ] && : 2>/dev/null </dev/tty; then tty=/dev/tty; fi
+  tty=$(kbd)
   if [ -n "$tty" ]; then
     QN=$((QN+1))
     printf '\n  %2d. %s\n' "$QN" "$q"
     for h in "$@"; do printf '      %s\n' "$h"; done
-    read -r -p "      > [${def:-none}] " ans <"$tty" || true
+    kread ans "      > [${def:-none}] " || true
   fi
   printf -v "$var" '%s' "${ans:-$def}"
 }
@@ -549,15 +557,30 @@ chmod 644 "$DIR/claude-account.inc"
 install_linux() {
 if [ "$(id -u)" -ne 0 ]; then
   echo; echo "  ==> Needs root: re-running with sudo (type your password if asked)"
-  if [ -f "${BASH_SOURCE[0]:-}" ]; then exec sudo -E bash "${BASH_SOURCE[0]}" "$@"; fi
+  # give sudo the keyboard as its input, not the curl pipe: with a pipe,
+  # sudo cuts the script off from the keyboard (no answers, no sign-in code)
+  K=$(kbd); [ "$K" = stdin ] && K=/dev/stdin; [ -n "$K" ] || K=/dev/null
+  if [ -f "${BASH_SOURCE[0]:-}" ]; then exec sudo -E bash "${BASH_SOURCE[0]}" "$@" <"$K"; fi
   # Piped from curl: fetch a copy to run with sudo (time-limited, retried)
   TMP=$(mktemp)
   if ! curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 "$SELF_URL" -o "$TMP"; then
-    echo "!! Could not download the script again (GitHub slow?). Run it with sudo instead:"
-    echo "   curl -fsSL $SELF_URL | sudo bash"
+    echo "!! Could not download the script again (GitHub slow?). Try again, or run:"
+    echo "   curl -fsSL $SELF_URL -o install.sh && sudo bash install.sh"
     exit 1
   fi
-  exec sudo -E bash "$TMP" "$@"
+  exec sudo -E bash "$TMP" "$@" <"$K"
+fi
+# Run as "curl ... | sudo bash" from a terminal: the keyboard can't reach us.
+if [ ! -t 0 ] && [ -n "${SUDO_USER:-}" ] && [ -z "${USERS:-}" ] \
+   && : 2>/dev/null </dev/tty; then
+  echo
+  echo "  [!]  Run this without sudo. With  ... | sudo bash  sudo cuts the script"
+  echo "       off from the keyboard, so questions and the sign-in code can't be typed."
+  echo "       Use this instead (it asks for sudo itself):"
+  echo
+  echo "         curl -fsSL $SELF_URL | bash"
+  echo
+  exit 1
 fi
 
 write_units() { # systemd services, timer, needrestart rule; retire old units
@@ -648,10 +671,12 @@ systemctl daemon-reload
 # command in the background, where it never gets the keys you type (the
 # sign-in code could not be pasted, and Ctrl+C did not stop it).
 on_tty_as() { local u=$1; shift
-  if command -v runuser >/dev/null; then runuser -l "$u" -c "$*" </dev/tty >/dev/tty 2>&1
+  if [ -t 0 ]; then   # keyboard is stdin: pass it straight on
+    if command -v runuser >/dev/null; then runuser -l "$u" -c "$*"; else su - "$u" -c "$*"; fi
+  elif command -v runuser >/dev/null; then runuser -l "$u" -c "$*" </dev/tty >/dev/tty 2>&1
   else su - "$u" -c "$*" </dev/tty >/dev/tty 2>&1; fi; }
 
-tty_ok()  { [ -r /dev/tty ] && : 2>/dev/null </dev/tty; }
+tty_ok()  { [ -n "$(kbd)" ]; }
 # claude-live as user $1 (no keyboard needed)
 live_as() { local u=$1; shift; sudo -iu "$u" /usr/local/bin/claude-live "$@"; }
 # Offer to sign user $1 (home $2) in right now; $3 = extra account name.
@@ -665,7 +690,7 @@ sign_in() { local u=$1 h=$2 a=${3:-} ans cmd="'$2/.local/bin/claude' auth login"
   info "Sign in with the SAME account as your Claude phone app:" \
        "open the link shown, sign in, then paste the code back here."
   echo
-  read -r -p "      > Press Enter to sign in now, or type skip: " ans </dev/tty || ans=skip
+  kread ans "      > Press Enter to sign in now, or type skip: " || ans=skip
   [ "$ans" != "skip" ] || return 1
   on_tty_as "$u" "$cmd" || true
 }
@@ -854,7 +879,7 @@ for U in $USERS; do
     n=${pair#*:}
     [[ $n =~ ^[a-z0-9_-]+$ ]] || { warn "skipped extra account '$n': use only a-z 0-9 _ -"; continue; }
     echo; info "Extra account '$n' (settings folder ~/.claude-$n)"
-    if [ -r /dev/tty ] && : 2>/dev/null </dev/tty; then
+    if tty_ok; then
       on_tty_as "$U" "/usr/local/bin/claude-live account add $n" || true
     else
       warn "no keyboard: later run as $U:  claude-live account add $n"

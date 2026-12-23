@@ -44,7 +44,9 @@ curl -fsSL https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/mai
 The script checks which system it is on:
 
 - **Linux:** asks for sudo itself and sets up every user you choose (systemd).
-  You can also run it as `... | sudo bash`, which is quicker.
+  Run it **without** `sudo` in front of `bash`: with `... | sudo bash`, sudo
+  cuts the script off from the keyboard, so you can't answer the questions
+  or paste the sign-in code. (The script stops and tells you if you do.)
 - **macOS:** run it as the Mac user, **without** sudo (launchd). Turn on
   automatic login (System Settings → Users & Groups) so it starts after a
   restart; that isn't possible while FileVault is on.
