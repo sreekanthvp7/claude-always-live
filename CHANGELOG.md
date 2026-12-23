@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.3.2 — 2026-12-23
+- **After signing in again, every session reconnects**, not only the ones
+  whose screen says "Remote Control disconnected". A session can lose the
+  app without that message (on edify02 one stayed cut off and was counted
+  as working). Busy sessions are still left until they finish.
+- **Reconnected sessions start again in the same run.** A session whose old
+  Claude was slow to close was counted as "working" and only came back with
+  the 5-minute check; it is now stopped properly and started at once.
+- More disconnect messages are recognised ("Remote Control stopped",
+  "could not verify the signed-in account").
+- New `claude-live restart <name|all>`.
+- The installer waits longer for the device after a restart, and no longer
+  calls it a problem when it needs a few more minutes.
+
 ## v1.3.1 — 2026-12-23
 - **Fix: the sign-in code still couldn't be pasted** (Linux, Ubuntu and
   others where sudo uses its own terminal, `use_pty`). When the script ran
