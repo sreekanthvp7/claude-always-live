@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.2.8"
+VERSION="1.2.9"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -131,9 +131,16 @@ cd "${WORKDIR:-$HOME}" 2>/dev/null || cd "$HOME"
     if tmux capture-pane -p 2>/dev/null | grep -q "Yes, I trust this folder"; then
       tmux send-keys Down; sleep 1; tmux send-keys Enter; break; fi
   done ) &
+# Use its latest name: if it was renamed (in the app or with /rename) since
+# claude-live saved its name, starting it with the old one could undo that.
+f=$(ls "$CDIR"/projects/*/"$SESSION_ID".jsonl 2>/dev/null | head -1)
+if [ -n "$f" ]; then
+  t=$(grep -aoE '"customTitle":"[^"]*"' "$f" | tail -1 | cut -d'"' -f4)
+  [ -n "$t" ] && RC_NAME=$t
+fi
 # A session made by `claude-live new` has no saved conversation until its
 # first message: start it under its fixed ID; after that, resume it.
-if ls "$CDIR"/projects/*/"$SESSION_ID".jsonl >/dev/null 2>&1; then
+if [ -n "$f" ]; then
   claude --resume "$SESSION_ID" --remote-control "$RC_NAME" \
          --permission-mode "${PERMISSION_MODE:-auto}"
 else
@@ -358,15 +365,20 @@ title_of()  { local n; n=$(field "$1" customTitle); [ -z "$n" ] && n=$(field "$1
 first_msg() { grep -a -m1 '"type":"user"' "$1" | grep -aoE '"(content|text)":"[^"<\\][^"\\]{2,}' \
                 | head -1 | cut -d'"' -f4 | cut -c1-40 | sed 's/[[:space:]]*$//'; }
 log_of()    { ls "$CDIR"/projects/*/"$1".jsonl 2>/dev/null | head -1; }
-rename_auto() { # give placeholder-named sessions their real title
+rename_auto() { # keep each session's saved name up to date
   local e f t a
   for e in $(envs); do
     ( SESSION_ID= RC_NAME= WORKDIR= NAME_AUTO=; source "$e"
-      # older versions wrote "<host> <id>" without NAME_AUTO
-      [ "$NAME_AUTO" = 1 ] || [ "$RC_NAME" = "$HOST $(short "$SESSION_ID" 8)" ] || exit 0
       f=$(log_of "$SESSION_ID"); [ -n "$f" ] || exit 0
-      t=$(title_of "$f"); a=0
-      [ -z "$t" ] && { t=$(first_msg "$f"); a=1; }
+      # a name someone gave it (renamed in the app, or /rename) always wins
+      t=$(field "$f" customTitle); a=0
+      if [ -z "$t" ]; then
+        # otherwise only placeholder names change (older versions wrote
+        # "<host> <id>" without NAME_AUTO)
+        [ "$NAME_AUTO" = 1 ] || [ "$RC_NAME" = "$HOST $(short "$SESSION_ID" 8)" ] || exit 0
+        t=$(field "$f" aiTitle)
+        [ -z "$t" ] && { t=$(first_msg "$f"); a=1; }
+      fi
       [ -n "$t" ] || exit 0
       case "$RC_NAME" in "$(clean "$t")"|"$(clean "$t") "????) exit 0 ;; esac
       sed "/^RC_NAME=/d;/^NAME_AUTO=/d" "$e" > "$e.new" && mv "$e.new" "$e"

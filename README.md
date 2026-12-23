@@ -134,6 +134,9 @@ user, and two people editing the same file at once can overwrite each other.
   the same name and full history. Carry on in the new one and delete the old
   one. From then on it keeps the same entry through every restart.
   To avoid even that once, start long work with `claude-live new "<name>"`.
+- **Renaming a session is fine** (in the app, or with `/rename` in its
+  terminal). It stays live, and after a restart it comes back under the new
+  name; `claude-live list` shows the new name within 5 minutes.
 - **Deleting a session in the app doesn't stop it on the server.** Use
   `claude-live remove <name>`.
 - **RAM:** each live session uses about 300-450 MB. Lower "max sessions" on

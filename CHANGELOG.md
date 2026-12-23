@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2.9 — 2026-12-23
+- **Renamed sessions keep their new name.** A session renamed in the app (or
+  with `/rename`) always stayed live, but claude-live kept its own copy of
+  the old name and used it when restarting the session, which could bring
+  it back under the old name. It now starts each session with its latest
+  name, and `claude-live list` picks up renames within 5 minutes.
+
 ## v1.2.8 — 2026-12-23
 - **Fix: the sign-in code couldn't be pasted during install** (Linux). At
   "Paste code here if prompted >" nothing you typed or pasted got through,
