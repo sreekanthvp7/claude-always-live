@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.2.9"
+VERSION="1.3.0"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -457,6 +457,7 @@ case "${1:-list}" in
          sync | grep -v '^$' || true
          for e in $(envs); do reconnect_one "$e" 600; done
          for e in $(envs); do start_one "$e" | grep -v 'already running' || true; done ;;
+  device-ok) device_ready ;;   # the device is connected (used by the installer)
   login-ok) # signed in, and the login hasn't run out (used by the installer)
          a=$(claude auth status 2>/dev/null)
          printf '%s' "$a" | grep -q '"loggedIn": true' && ! login_out "$a" ;;
@@ -559,60 +560,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exec sudo -E bash "$TMP" "$@"
 fi
 
-ALL_USERS=$(awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {printf "%s:%s ",$1,$6}' /etc/passwd)
-DEFAULT_USERS=""   # suggest only users who already use Claude; else everyone
-for e in $ALL_USERS; do [ -d "${e#*:}/.claude" ] && DEFAULT_USERS="$DEFAULT_USERS${e%%:*} "; done
-[ -n "$DEFAULT_USERS" ] || for e in $ALL_USERS; do DEFAULT_USERS="$DEFAULT_USERS${e%%:*} "; done
-banner "Claude Code always-live  v$VERSION" "$(hostname)  |  Linux" \
-       "Press Enter to keep the value shown in [brackets]."
-ask USERS "Linux users to set up" "${DEFAULT_USERS% }" \
-    "Space separated. Only real people, not service accounts."
-ask PERMISSION_MODE "Permission mode" "auto" \
-    "auto (recommended) | acceptEdits | default | bypassPermissions"
-MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
-SUGGEST=$(( (MEM_MB - 1024) / 500 )); [ "$SUGGEST" -lt 1 ] && SUGGEST=1; [ "$SUGGEST" -gt 8 ] && SUGGEST=8
-ask MAX_SESSIONS "Max live sessions per user" "$SUGGEST" \
-    "This server has ${MEM_MB} MB RAM; each session uses about 300-450 MB."
-ask MAX_AGE_DAYS "Keep sessions used within the last N days" "30"
-ask START_NOW "Start everything now?" "1" \
-    "1 = yes    0 = only at next boot"
-ask SHARE_MODE "How do people use Claude on this server?" "1" \
-    "1 = one Claude account per Linux user" \
-    "2 = also other people's Claude accounts on the SAME Linux user" \
-    "    (same home and files; each signs in with their own account)"
-EXTRA_ACCOUNTS=${EXTRA_ACCOUNTS:-}   # non-interactive form: "user:name user:name"
-if [ "$SHARE_MODE" = "2" ] && [ -z "$EXTRA_ACCOUNTS" ]; then
-  for U in $USERS; do
-    x=""; ask x "Extra people on the Linux user '$U'" "" \
-      "Names, space separated, e.g.  ravi anu" \
-      "Each gets their own settings folder (~/.claude-<name>) and signs in" \
-      "with their own Claude account. Press Enter for none."
-    for n in $x; do EXTRA_ACCOUNTS="$EXTRA_ACCOUNTS $U:$n"; done
-  done
-fi
-
-step "Installing packages (tmux, curl)"
-MISSING=""
-for c in tmux curl pgrep; do command -v $c >/dev/null || MISSING="$MISSING $c"; done
-MISSING=${MISSING/pgrep/procps}
-if [ -n "$MISSING" ]; then
-  if command -v apt-get >/dev/null; then        # Ubuntu, Debian
-    DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $MISSING
-  elif command -v dnf >/dev/null; then          # Amazon Linux 2023, RHEL/Rocky/Alma 8+, Fedora
-    dnf install -y -q ${MISSING/procps/procps-ng}
-  elif command -v yum >/dev/null; then          # Amazon Linux 2, CentOS 7
-    yum install -y -q ${MISSING/procps/procps-ng}
-  elif command -v zypper >/dev/null; then       # SUSE (Azure / Google Cloud images)
-    zypper --non-interactive install $MISSING
-  else
-    echo "!! Please install:$MISSING  then re-run"; exit 1
-  fi
-fi
-TMUX_BIN=$(command -v tmux)
-
-write_helpers /usr/local/bin
-
+write_units() { # systemd services, timer, needrestart rule; retire old units
 cat > /etc/systemd/system/claude-device@.service <<EOF
 [Unit]
 Description=Claude Code Remote Control device for %i
@@ -693,6 +641,7 @@ for u in claude-remote.service $(systemctl list-unit-files --no-legend 'claude-s
   systemctl disable "$u" >/dev/null 2>&1 || true
 done
 systemctl daemon-reload
+}
 
 # Run a command as user $1 on this keyboard (sign-in, adding an account).
 # Not with a second sudo: inside the installer's own sudo, that leaves the
@@ -701,6 +650,186 @@ systemctl daemon-reload
 on_tty_as() { local u=$1; shift
   if command -v runuser >/dev/null; then runuser -l "$u" -c "$*" </dev/tty >/dev/tty 2>&1
   else su - "$u" -c "$*" </dev/tty >/dev/tty 2>&1; fi; }
+
+tty_ok()  { [ -r /dev/tty ] && : 2>/dev/null </dev/tty; }
+# claude-live as user $1 (no keyboard needed)
+live_as() { local u=$1; shift; sudo -iu "$u" /usr/local/bin/claude-live "$@"; }
+# Offer to sign user $1 (home $2) in right now; $3 = extra account name.
+# Fails if there is no keyboard or it was skipped.
+sign_in() { local u=$1 h=$2 a=${3:-} ans cmd="'$2/.local/bin/claude' auth login"
+  tty_ok || return 1
+  if [ -n "$a" ]; then
+    warn "$u's extra account '$a' is not signed in, or its login has run out."
+    cmd="CLAUDE_CONFIG_DIR='$h/.claude-$a' $cmd"
+  else warn "$u is not signed in to Claude, or the login has run out."; fi
+  info "Sign in with the SAME account as your Claude phone app:" \
+       "open the link shown, sign in, then paste the code back here."
+  echo
+  read -r -p "      > Press Enter to sign in now, or type skip: " ans </dev/tty || ans=skip
+  [ "$ans" != "skip" ] || return 1
+  on_tty_as "$u" "$cmd" || true
+}
+finish_notes() {
+  if [ -n "$NEED_LOGIN" ]; then
+    step "Still to do: sign in for:$NEED_LOGIN"
+    for U in $NEED_LOGIN; do
+      info "sudo -iu $U claude auth login     # open the link, sign in, paste the code"
+    done
+    info "The device and sessions then start, or reconnect, by themselves within 5 minutes."
+  fi
+  if systemctl is-active --quiet claude-remote 2>/dev/null; then
+    step "Old autostart still running"
+    info "Once the new sessions show in the app, stop it:" \
+         "sudo systemctl stop claude-remote"
+  fi
+}
+
+# Re-run on a server that is already set up: fix only what is broken.
+# Settings are kept, and sessions that work are not restarted.
+check_and_fix() {
+  local U H a accts renewed out n
+  step "Updating the scripts (running sessions are not touched)"
+  write_helpers /usr/local/bin
+  write_units
+  ok "now v$VERSION; settings kept"
+  NEED_LOGIN=""
+  for U in $SET_UP; do
+    id "$U" >/dev/null 2>&1 || { step "User $U"; warn "user $U no longer exists, skipped"; continue; }
+    H=$(getent passwd "$U" | cut -d: -f6)
+    step "User $U"
+    sudo -u "$U" mkdir -p "$H/.config/claude-sessions"
+    [ -f "$H/.config/claude-sessions/live.conf" ] \
+      || printf 'PERMISSION_MODE=%s\nMAX_SESSIONS=%s\nMAX_AGE_DAYS=%s\n' "$S_PERM" "${S_MAX:-8}" "$S_AGE" \
+           | sudo -u "$U" tee "$H/.config/claude-sessions/live.conf" >/dev/null
+    systemctl enable "claude-device@$U" "claude-live@$U" >/dev/null 2>&1 || true
+    systemctl enable --now "claude-sync@$U.timer" >/dev/null 2>&1 || true
+    # 1. the login
+    renewed=0
+    if live_as "$U" login-ok; then ok "signed in"
+    else
+      sign_in "$U" "$H" || true
+      if ! live_as "$U" login-ok; then
+        NEED_LOGIN="$NEED_LOGIN $U"; warn "not signed in: skipped for now"; continue
+      fi
+      renewed=1; ok "signed in again"
+    fi
+    accts=$(sed -n '/^[a-z0-9_-][a-z0-9_-]*$/p' "$H/.config/claude-sessions/accounts" 2>/dev/null || true)
+    for a in $accts; do
+      live_as "$U" --account "$a" login-ok && continue
+      sign_in "$U" "$H" "$a" || true
+      if live_as "$U" --account "$a" login-ok; then renewed=1; ok "extra account '$a' signed in again"
+      else warn "extra account '$a' not signed in: later run as $U:  claude-live account login $a"; fi
+    done
+    # 2. the device: restart it only if it isn't connected, or after a new
+    #    sign-in (it can't use the new login until it starts again)
+    if [ "$renewed" = 1 ] || ! live_as "$U" device-ok; then
+      info "Restarting the device ..."
+      systemctl restart "claude-device@$U" || warn "could not restart claude-device@$U"
+      for n in $(seq 1 30); do live_as "$U" device-ok && break; sleep 2; done
+      if live_as "$U" device-ok; then ok "device connected"
+      else warn "device not connected yet; the 5-minute check keeps trying"; fi
+    else ok "device connected"
+    fi
+    # 3. the sessions: pick up new ones, reconnect the ones that dropped,
+    #    start the ones that stopped; leave the rest running
+    for a in "" $accts; do
+      out=$( { if [ -n "$a" ]; then live_as "$U" --account "$a" sync; live_as "$U" --account "$a" start
+               else live_as "$U" sync; live_as "$U" start; fi; } 2>&1 || true)
+      printf '%s\n' "$out" | grep -E '^  [-+~>!]' | sed 's/^  /      /' || true
+      n=$(printf '%s\n' "$out" | grep -c 'already running' || true)
+      ok "${a:+account $a: }$n session(s) were working and left running"
+    done
+  done
+  banner "Done: checked and fixed" "Settings and working sessions were kept."
+  finish_notes
+  step "Check it (as each user)"
+  info "claude-live list                 sessions and their state"
+  echo
+}
+
+ALL_USERS=$(awk -F: '$3>=1000 && $3<60000 && $7!~/(nologin|false)$/ {printf "%s:%s ",$1,$6}' /etc/passwd)
+DEFAULT_USERS=""   # suggest only users who already use Claude; else everyone
+for e in $ALL_USERS; do [ -d "${e#*:}/.claude" ] && DEFAULT_USERS="$DEFAULT_USERS${e%%:*} "; done
+[ -n "$DEFAULT_USERS" ] || for e in $ALL_USERS; do DEFAULT_USERS="$DEFAULT_USERS${e%%:*} "; done
+
+# Already set up on this server? (users whose services start at boot)
+SET_UP=$(ls /etc/systemd/system/multi-user.target.wants/ 2>/dev/null \
+         | sed -n 's/^claude-live@\(.*\)\.service$/\1/p' | tr '\n' ' ')
+SET_UP=${SET_UP% }
+# The answers given last time: kept by "check and fix", and offered as the
+# defaults when setting up again
+S_PERM=auto; S_MAX=""; S_AGE=30
+for u in $SET_UP; do
+  f="$(getent passwd "$u" | cut -d: -f6)/.config/claude-sessions/live.conf"
+  [ -f "$f" ] || continue
+  v=$(sed -n 's/^PERMISSION_MODE=//p' "$f")
+  case "$v" in auto|acceptEdits|default|bypassPermissions|dontAsk|plan) S_PERM=$v ;; esac
+  v=$(sed -n 's/^MAX_SESSIONS=//p' "$f"); [[ $v =~ ^[0-9]+$ ]] && S_MAX=$v
+  v=$(sed -n 's/^MAX_AGE_DAYS=//p' "$f"); [[ $v =~ ^[0-9]+$ ]] && S_AGE=$v
+  break
+done
+
+banner "Claude Code always-live  v$VERSION" "$(hostname)  |  Linux" \
+       "Press Enter to keep the value shown in [brackets]."
+if [ -n "$SET_UP" ] && [ -z "${USERS:-}" ]; then
+  ask MODE "Already set up on this server for: $SET_UP" "1" \
+      "1 = check and fix (recommended): update, sign in again where the" \
+      "    login ran out, reconnect sessions that dropped. Keeps your" \
+      "    settings and every session that is working. No other questions." \
+      "2 = set up again: go through all the questions (restarts every session)"
+fi
+if [ "${MODE:-2}" = "1" ]; then check_and_fix; return; fi
+
+ask USERS "Linux users to set up" "${SET_UP:-${DEFAULT_USERS% }}" \
+    "Space separated. Only real people, not service accounts."
+ask PERMISSION_MODE "Permission mode" "$S_PERM" \
+    "auto (recommended) | acceptEdits | default | bypassPermissions"
+MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+SUGGEST=$(( (MEM_MB - 1024) / 500 )); [ "$SUGGEST" -lt 1 ] && SUGGEST=1; [ "$SUGGEST" -gt 8 ] && SUGGEST=8
+ask MAX_SESSIONS "Max live sessions per user" "${S_MAX:-$SUGGEST}" \
+    "This server has ${MEM_MB} MB RAM; each session uses about 300-450 MB."
+ask MAX_AGE_DAYS "Keep sessions used within the last N days" "$S_AGE"
+ask START_NOW "Start everything now?" "1" \
+    "1 = yes    0 = only at next boot"
+ask SHARE_MODE "How do people use Claude on this server?" "1" \
+    "1 = one Claude account per Linux user" \
+    "2 = also other people's Claude accounts on the SAME Linux user" \
+    "    (same home and files; each signs in with their own account)"
+EXTRA_ACCOUNTS=${EXTRA_ACCOUNTS:-}   # non-interactive form: "user:name user:name"
+if [ "$SHARE_MODE" = "2" ] && [ -z "$EXTRA_ACCOUNTS" ]; then
+  for U in $USERS; do
+    x=""; ask x "Extra people on the Linux user '$U'" "" \
+      "Names, space separated, e.g.  ravi anu" \
+      "Each gets their own settings folder (~/.claude-<name>) and signs in" \
+      "with their own Claude account. Press Enter for none."
+    for n in $x; do EXTRA_ACCOUNTS="$EXTRA_ACCOUNTS $U:$n"; done
+  done
+fi
+
+step "Installing packages (tmux, curl)"
+MISSING=""
+for c in tmux curl pgrep; do command -v $c >/dev/null || MISSING="$MISSING $c"; done
+MISSING=${MISSING/pgrep/procps}
+if [ -n "$MISSING" ]; then
+  if command -v apt-get >/dev/null; then        # Ubuntu, Debian
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $MISSING
+  elif command -v dnf >/dev/null; then          # Amazon Linux 2023, RHEL/Rocky/Alma 8+, Fedora
+    dnf install -y -q ${MISSING/procps/procps-ng}
+  elif command -v yum >/dev/null; then          # Amazon Linux 2, CentOS 7
+    yum install -y -q ${MISSING/procps/procps-ng}
+  elif command -v zypper >/dev/null; then       # SUSE (Azure / Google Cloud images)
+    zypper --non-interactive install $MISSING
+  else
+    echo "!! Please install:$MISSING  then re-run"; exit 1
+  fi
+fi
+TMUX_BIN=$(command -v tmux)
+
+write_helpers /usr/local/bin
+
+write_units
+
 
 NEED_LOGIN=""
 for U in $USERS; do
@@ -718,17 +847,7 @@ for U in $USERS; do
   systemctl enable --now "claude-sync@$U.timer" >/dev/null 2>&1
   # Not signed in, or the login has run out? Offer to sign in right now
   # (needs a keyboard).
-  if ! sudo -iu "$U" /usr/local/bin/claude-live login-ok \
-     && [ -r /dev/tty ] && : 2>/dev/null </dev/tty; then
-    warn "$U is not signed in to Claude, or the login has run out."
-    info "Sign in with the SAME account as your Claude phone app:" \
-         "open the link shown, sign in, then paste the code back here."
-    echo
-    read -r -p "      > Press Enter to sign in now, or type skip: " ans </dev/tty || ans=skip
-    if [ "$ans" != "skip" ]; then
-      on_tty_as "$U" "'$H/.local/bin/claude' auth login" || true
-    fi
-  fi
+  live_as "$U" login-ok || sign_in "$U" "$H" || true
   # Extra Claude accounts for this same user (same home and files, own login)
   for pair in $EXTRA_ACCOUNTS; do
     [ "${pair%%:*}" = "$U" ] || continue
@@ -759,18 +878,7 @@ done
 banner "Done" \
        "Starts at every boot:  claude-device@<user>, claude-live@<user>" \
        "Every 5 minutes:       claude-sync@<user>.timer (new sessions, restarts)"
-if [ -n "$NEED_LOGIN" ]; then
-  step "Still to do: sign in for:$NEED_LOGIN"
-  for U in $NEED_LOGIN; do
-    info "sudo -iu $U claude auth login     # open the link, sign in, paste the code"
-  done
-  info "The device and sessions then start, or reconnect, by themselves within 5 minutes."
-fi
-if systemctl is-active --quiet claude-remote 2>/dev/null; then
-  step "Old autostart still running"
-  info "Once the new sessions show in the app, stop it:" \
-       "sudo systemctl stop claude-remote"
-fi
+finish_notes
 step "Manage sessions (as each user)"
 info "claude-live list                 sessions and their state" \
      "claude-live remove <name>        stop one for good" \
@@ -805,11 +913,19 @@ SUGGEST=$(( (MEM_MB - 4096) / 500 )); [ "$SUGGEST" -lt 1 ] && SUGGEST=1; [ "$SUG
 banner "Claude Code always-live  v$VERSION" \
        "$(scutil --get ComputerName 2>/dev/null || hostname -s)  |  macOS  |  user $(id -un)" \
        "Press Enter to keep the value shown in [brackets]."
-ask PERMISSION_MODE "Permission mode" "auto" \
+# answers given last time are the defaults
+local S_PERM=auto S_MAX=$SUGGEST S_AGE=30 v
+if [ -f "$CONF/live.conf" ]; then
+  v=$(sed -n 's/^PERMISSION_MODE=//p' "$CONF/live.conf")
+  case "$v" in auto|acceptEdits|default|bypassPermissions|dontAsk|plan) S_PERM=$v ;; esac
+  v=$(sed -n 's/^MAX_SESSIONS=//p' "$CONF/live.conf"); [[ $v =~ ^[0-9]+$ ]] && S_MAX=$v
+  v=$(sed -n 's/^MAX_AGE_DAYS=//p' "$CONF/live.conf"); [[ $v =~ ^[0-9]+$ ]] && S_AGE=$v
+fi
+ask PERMISSION_MODE "Permission mode" "$S_PERM" \
     "auto (recommended) | acceptEdits | default | bypassPermissions"
-ask MAX_SESSIONS "Max live sessions" "$SUGGEST" \
+ask MAX_SESSIONS "Max live sessions" "$S_MAX" \
     "This Mac has ${MEM_MB} MB RAM; each session uses about 300-450 MB."
-ask MAX_AGE_DAYS "Keep sessions used within the last N days" "30"
+ask MAX_AGE_DAYS "Keep sessions used within the last N days" "$S_AGE"
 ask NO_SLEEP "Keep this Mac awake and restart it after a power cut?" "1" \
     "1 = yes (asks for your Mac password)    0 = no"
 ask START_NOW "Start everything now?" "1" \

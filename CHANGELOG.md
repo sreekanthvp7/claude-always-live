@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.3.0 — 2026-12-23
+- **Re-running on a server that is already set up asks one question**:
+  "check and fix" (default) or "set up again". Check and fix updates the
+  scripts, asks to sign in only where a login has run out, restarts the
+  device only when it isn't connected or after a new sign-in, and
+  reconnects only the sessions that dropped. Settings are kept and working
+  sessions are not restarted. No other questions.
+- **Set up again offers your previous answers** (users, permission mode,
+  max sessions, days) as the defaults, instead of resetting them (Linux and
+  macOS).
+
 ## v1.2.9 — 2026-12-23
 - **Renamed sessions keep their new name.** A session renamed in the app (or
   with `/rename`) always stayed live, but claude-live kept its own copy of

@@ -62,6 +62,18 @@ It asks a few questions; pressing Enter keeps the default:
 | Start now | yes | |
 | How people use Claude (Linux) | 1 | 1 = own Linux user each, 2 = extra accounts on the same user |
 
+## Running it again on a server that is already set up
+
+Use the same command. On Linux it asks one question instead:
+
+- **1 – check and fix** (press Enter): updates the scripts, asks you to sign
+  in only where a login has run out, restarts the device only if it isn't
+  connected (or after a new sign-in), and reconnects only the sessions that
+  dropped. Your settings stay as they are, and sessions that work keep
+  running. This is the one to use when sessions show as disconnected.
+- **2 – set up again**: all the questions, with your previous answers as the
+  defaults. Restarts every session.
+
 ## After install
 
 ```bash
@@ -146,7 +158,9 @@ user, and two people editing the same file at once can overwrite each other.
   and `claude-live list` says *"The Claude login has run out"*. Sign in again
   as that user (`sudo -iu <user> claude auth login`, or for an extra account
   `claude-live account login <name>`). The device and sessions then reconnect
-  by themselves within 5 minutes (right away: `claude-live start`). A
+  by themselves within 5 minutes (right away: `claude-live start`). Or run
+  the install command again and press Enter: it signs in and reconnects in
+  one go. A login lasts about 4 weeks; `claude-live list` shows the date. A
   long-lived token from `claude setup-token` doesn't help here: Remote
   Control only works with a normal sign-in.
 - **Each extra account (choice 2) can run anything that Linux user can.**
