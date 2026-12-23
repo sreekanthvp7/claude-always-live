@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.8 — 2026-12-23
+- **Fix: the sign-in code couldn't be pasted during install** (Linux). At
+  "Paste code here if prompted >" nothing you typed or pasted got through,
+  and Ctrl+C didn't stop it. The installer ran the sign-in through a second
+  `sudo`, which left it in the background, cut off from the keyboard. It now
+  uses `runuser` (or `su` where that's missing). The same fix applies to
+  adding an extra account during install.
+
 ## v1.2.7 — 2026-12-21
 - **Login that ran out:** sessions used to keep running but show as
   disconnected in the app, while `claude-live list` still said "live".

@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.2.7"
+VERSION="1.2.8"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -682,6 +682,14 @@ for u in claude-remote.service $(systemctl list-unit-files --no-legend 'claude-s
 done
 systemctl daemon-reload
 
+# Run a command as user $1 on this keyboard (sign-in, adding an account).
+# Not with a second sudo: inside the installer's own sudo, that leaves the
+# command in the background, where it never gets the keys you type (the
+# sign-in code could not be pasted, and Ctrl+C did not stop it).
+on_tty_as() { local u=$1; shift
+  if command -v runuser >/dev/null; then runuser -l "$u" -c "$*" </dev/tty >/dev/tty 2>&1
+  else su - "$u" -c "$*" </dev/tty >/dev/tty 2>&1; fi; }
+
 NEED_LOGIN=""
 for U in $USERS; do
   id "$U" >/dev/null 2>&1 || { step "User $U"; warn "user $U does not exist, skipped"; continue; }
@@ -706,16 +714,17 @@ for U in $USERS; do
     echo
     read -r -p "      > Press Enter to sign in now, or type skip: " ans </dev/tty || ans=skip
     if [ "$ans" != "skip" ]; then
-      sudo -iu "$U" "$H/.local/bin/claude" auth login </dev/tty >/dev/tty 2>&1 || true
+      on_tty_as "$U" "'$H/.local/bin/claude' auth login" || true
     fi
   fi
   # Extra Claude accounts for this same user (same home and files, own login)
   for pair in $EXTRA_ACCOUNTS; do
     [ "${pair%%:*}" = "$U" ] || continue
     n=${pair#*:}
+    [[ $n =~ ^[a-z0-9_-]+$ ]] || { warn "skipped extra account '$n': use only a-z 0-9 _ -"; continue; }
     echo; info "Extra account '$n' (settings folder ~/.claude-$n)"
     if [ -r /dev/tty ] && : 2>/dev/null </dev/tty; then
-      sudo -iu "$U" /usr/local/bin/claude-live account add "$n" </dev/tty >/dev/tty 2>&1 || true
+      on_tty_as "$U" "/usr/local/bin/claude-live account add $n" || true
     else
       warn "no keyboard: later run as $U:  claude-live account add $n"
     fi
