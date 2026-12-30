@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.4 — 2026-12-30
+- **Fix: "sign in again" warnings when the login was fine.** A resumed session
+  shows its old conversation again, and an old "Login reached its time limit"
+  or "Remote Control disconnected" line in it was taken as current. Now only
+  what appears after the session last connected counts.
+
 ## v1.3.3 — 2026-12-30
 - **Fix: the device could get stuck offline at "Trust this folder?"** Newer
   Claude Code asks it as a menu (No, cancel / Yes, I trust this folder), and

@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.3.3"
+VERSION="1.3.4"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -297,9 +297,12 @@ screen()    { local t=${2:-$T}; $t capture-pane -p -J -S -200 -t "=$1:" 2>/dev/n
 started()   { local t=${2:-$T} v; v=$($t display-message -p -t "=$1:" '#{session_created}' 2>/dev/null); echo "${v:-0}"; }
 # Claude is running there but lost its link to the app, e.g. when the login ran out:
 #   "Remote Control disconnected - OAuth token unavailable - run /login ..."
-dropped()   { screen "$1" | grep -qE 'Remote Control (disconnected|stopped|could not verify)|to restore Remote Control|/remote-control to reconnect'; }
+# Only what came after the last "connected" line counts: a resumed session
+# shows its old conversation again, old warnings included.
+recent_screen() { screen "$1" "${2:-}" | awk '/remote-control is active|Ready · /{b=""; next} {b=b $0 "\n"} END{printf "%s", b}'; }
+dropped()   { recent_screen "$1" | grep -qE 'Remote Control (disconnected|stopped|could not verify)|to restore Remote Control|/remote-control to reconnect'; }
 # It says the login ran out, and nobody has signed in since it started.
-ran_out_in() { local lt; screen "$1" "${2:-}" | grep -qE 'reached its time limit|OAuth token unavailable' || return 1
+ran_out_in() { local lt; recent_screen "$1" "${2:-}" | grep -qE 'reached its time limit|OAuth token unavailable' || return 1
   lt=$(login_time); [ "$lt" -eq 0 ] || [ "$lt" -le "$(started "$1" "${2:-}")" ]; }
 login_cmd() { if [ -n "$ACCT" ]; then echo "claude-live account login $ACCT"; else echo "claude auth login"; fi; }
 # When the login runs out ("loginExpiresAt" in `claude auth status`, given as
