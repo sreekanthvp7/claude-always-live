@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.3.3 — 2026-12-30
+- **Fix: the device could get stuck offline at "Trust this folder?"** Newer
+  Claude Code asks it as a menu (No, cancel / Yes, I trust this folder), and
+  the device only answered questions in its first 90 seconds. When
+  remote-control restarted later (after an update or a new sign-in), the
+  question stayed unanswered: the device was offline, and choosing it in the
+  app made empty "Chat on <host>" sessions that never opened. The device now
+  answers these questions whenever they appear.
+
 ## v1.3.2 — 2026-12-23
 - **After signing in again, every session reconnects**, not only the ones
   whose screen says "Remote Control disconnected". A session can lose the

@@ -55,7 +55,7 @@
 #     FileVault on); anyone with physical access then gets your desktop.
 # =============================================================================
 set -euo pipefail
-VERSION="1.3.2"
+VERSION="1.3.3"
 SELF_URL="https://raw.githubusercontent.com/sreekanthvp7/claude-always-live/main/install.sh"
 OS=$(uname)
 
@@ -174,15 +174,25 @@ wait_login() {
   done
 }
 wait_login
-# Answer the start-up questions only when they are the last line on screen:
-#   "Trust /home/<user>? [y/N]"  and  "Enable Remote Control? (y/n)"
-( for i in $(seq 1 45); do sleep 2
-    last=$(tmux capture-pane -p 2>/dev/null | grep -v '^[[:space:]]*$' | tail -1)
+# Answer the start-up questions whenever they are on screen, for as long as
+# this runs: each restart of remote-control (after an update, a lost login)
+# can ask again, and an unanswered question leaves the device offline while
+# the app still lets you start "Chat on <host>" sessions that never open.
+#   "Trust /home/<user>? [y/N]", "Enable Remote Control? (y/n)", and the menu
+#   "Trust this folder?  ❯ No, cancel / Yes, I trust this folder"
+( while sleep 3; do
+    tail4=$(tmux capture-pane -p 2>/dev/null | grep -v '^[[:space:]]*$' | tail -4)
+    last=$(printf '%s\n' "$tail4" | tail -1)
     case "$last" in
-      "Trust "*"? [y/N]"*|"Enable Remote Control? (y/n)"*) tmux send-keys y Enter ;;
-      *"Yes, I trust this folder"*) tmux send-keys Down; sleep 1; tmux send-keys Enter ;;
+      "Trust "*"? [y/N]"*|"Enable Remote Control? (y/n)"*) tmux send-keys y Enter; sleep 5; continue ;;
     esac
+    if printf '%s\n' "$tail4" | grep -q '❯ *Yes, I trust this folder'; then
+      tmux send-keys Enter; sleep 5
+    elif printf '%s\n' "$tail4" | grep -q 'Yes, I trust this folder'; then
+      tmux send-keys Down; sleep 1; tmux send-keys Enter; sleep 5
+    fi
   done ) &
+trap 'kill $! 2>/dev/null' EXIT
 # Run it again whenever it stops (a registration left over from before a
 # reboot can block it for a few minutes: "This folder is already served ...";
 # a login that ran out stops it until you sign in again). Every 30s at first,
